@@ -3167,12 +3167,21 @@ function renderAssignLeads(savedFilters = null) {
   }
 
   const { leads, contractors } = State;
+  const isOptedOut = (l) => l.SMSOptOut === true || l.smsOptOut === true;
+
+  let optedOutHiddenCount = 0;
 
   const unassigned = leads.filter(function (l) {
     const isValidLead = l && l.id && (l.name || l.phone || l.BTN || l.btn);
-    const isAvailable =
-      !l.assignedTo && !Config.terminalStatuses.includes(l.status);
-    return isValidLead && isAvailable;
+    if (!isValidLead) return false;
+    if (l.assignedTo || Config.terminalStatuses.includes(l.status))
+      return false;
+
+    if (isOptedOut(l)) {
+      optedOutHiddenCount++;
+      return false;
+    }
+    return true;
   });
 
   const newPoolCount = unassigned.filter(
@@ -3242,6 +3251,9 @@ function renderAssignLeads(savedFilters = null) {
       ? `<option value="legacy">Legacy / Unknown Date (${legacyCount} leads)</option>`
       : "";
 
+  const optOutNote =
+    optedOutHiddenCount > 0 ? ` · ${optedOutHiddenCount} Opted Out hidden` : "";
+
   // ==========================================
   // 🎨 THE NEW LAYOUT RESTRUCTURE
   // ==========================================
@@ -3249,7 +3261,7 @@ function renderAssignLeads(savedFilters = null) {
     <div class="view-header" style="margin-bottom: 16px;">
       <div>
         <h1 class="view-title">Assign Leads</h1>
-        <span class="view-subtitle">// ${newPoolCount} New · ${smsPoolCount} SMS Contacted (${unassigned.length} total)</span>
+        <span class="view-subtitle">// ${newPoolCount} New · ${smsPoolCount} SMS Contacted (${unassigned.length} assignable${optOutNote})</span>
       </div>
       <div style="display:flex;gap:8px">
         <button class="btn-cyan" onclick="navigate('drip')">Drip Feed Mode</button>
@@ -3561,6 +3573,7 @@ function renderAssignLeads(savedFilters = null) {
 
       const activeLeadsCount = State.leads.filter((lead) => {
         if (lead.assignedTo !== selectedAgent) return false;
+        if (isOptedOut(lead)) return false;
         if (Config.terminalStatuses.includes(lead.status || "New"))
           return false;
         if (Graph.isInCoolOff(lead)) return false;
@@ -3711,7 +3724,7 @@ async function bulkAssignToSelectedAgent() {
   const selectedSort = sortSelect ? sortSelect.value : "newest";
 
   const statusSelect = document.getElementById("bulk-lead-status-select");
-  const selectedStatusFilter = statusSelect ? statusSelect.value : "all";
+  const selectedStatusFilter = statusSelect ? statusSelect.value : "new";
 
   if (!agentName) {
     UI.showToast("Please select an agent first.", "warning");
@@ -3722,17 +3735,23 @@ async function bulkAssignToSelectedAgent() {
     return;
   }
 
+  const isOptedOut = (l) => l.SMSOptOut === true || l.smsOptOut === true;
+
   const unassigned = State.leads.filter(function (l) {
     const isValidLead = l && l.id && (l.name || l.phone || l.BTN || l.btn);
     const isAvailable =
-      !l.assignedTo && !Config.terminalStatuses.includes(l.status);
+      !l.assignedTo &&
+      !isOptedOut(l) &&
+      !Config.terminalStatuses.includes(l.status);
     return isValidLead && isAvailable;
   });
+
+  const targetAgentLower = agentName.toLowerCase().trim();
 
   const validLeads = unassigned.filter(function (l) {
     let statusMatch = true;
     if (selectedStatusFilter === "new") {
-      statusMatch = l.status === "New";
+      statusMatch = (l.status || "New") === "New";
     } else if (selectedStatusFilter === "no_reply") {
       statusMatch = l.status === "SMS Contacted";
     }
@@ -3745,8 +3764,11 @@ async function bulkAssignToSelectedAgent() {
       (l.state && l.state.toUpperCase() === selectedState.toUpperCase());
     const batchMatch = selectedBatch === "all" || l._batchId === selectedBatch;
 
-    const prevAgents = (l.previousAgents || "").toLowerCase();
-    const agentMatch = !prevAgents.includes(agentName.toLowerCase());
+    const prevList = (l.previousAgents || "")
+      .split(",")
+      .map((a) => a.toLowerCase().trim())
+      .filter(Boolean);
+    const agentMatch = !prevList.includes(targetAgentLower);
 
     return statusMatch && typeMatch && stateMatch && batchMatch && agentMatch;
   });
@@ -3797,32 +3819,98 @@ async function bulkAssignToSelectedAgent() {
 
   const leadsToAssign = validLeads.slice(0, qty);
 
+  // Build SharePoint PATCH payloads up front
+  const updates = leadsToAssign.map((lead) => {
+    const wasSMSContacted = lead.status === "SMS Contacted";
+    const fields = { Agent_x0020_Assigned: agentName };
+
+    // 🚀 Convert ghosted blasts into fresh Agent Leads on assignment
+    if (wasSMSContacted) {
+      fields.Status = "New";
+      fields.Lead_x0020_Type = "Agent Lead";
+    }
+
+    return {
+      id: lead.id,
+      fields,
+      _lead: lead,
+      _wasSMSContacted: wasSMSContacted,
+    };
+  });
+
   setLoading(true);
   try {
-    await Promise.all(
-      leadsToAssign.map(async (lead) => {
-        const payload = { Agent_x0020_Assigned: agentName };
+    let result;
 
-        // 🚀 THE RESET: Convert ghosted blasts into fresh Agent Leads
-        if (lead.status === "SMS Contacted") {
-          payload.Status = "New";
-          payload.Lead_x0020_Type = "Agent Lead"; // Must match SharePoint internal column name
-
-          // Snap the UI instantly
-          lead.status = "New";
-          lead.leadType = "Agent Lead";
+    if (typeof Graph.batchUpdateLeads === "function") {
+      // Native Graph $batch (20 items per HTTP request + automatic retry)
+      result = await Graph.batchUpdateLeads(updates, {
+        batchSize: 20,
+        maxRetries: 3,
+      });
+    } else if (typeof window.runGraphBatch === "function") {
+      // Throttled individual fallback
+      result = await window.runGraphBatch(
+        updates,
+        async (u) => await Graph.updateLead(u.id, u.fields),
+        { chunkSize: 4, delayMs: 350, maxRetries: 3 },
+      );
+    } else {
+      // Self-contained throttled fallback
+      const succeeded = [];
+      const failed = [];
+      for (let i = 0; i < updates.length; i += 4) {
+        const chunk = updates.slice(i, i + 4);
+        const settled = await Promise.allSettled(
+          chunk.map((u) => Graph.updateLead(u.id, u.fields)),
+        );
+        settled.forEach((r, idx) => {
+          if (r.status === "fulfilled") succeeded.push(chunk[idx]);
+          else failed.push({ item: chunk[idx], error: r.reason });
+        });
+        if (i + 4 < updates.length) {
+          await new Promise((r) => setTimeout(r, 350));
         }
+      }
+      result = { succeeded, failed };
+    }
 
-        await Graph.updateLead(lead.id, payload);
-        lead.assignedTo = agentName;
-      }),
-    );
+    const { succeeded, failed } = result;
 
-    UI.showToast(
-      `Successfully assigned ${qty} ${combinedLabel} to ${agentName}!`,
-      "success",
-    );
-    renderAssignLeads();
+    // Only mutate local state & LocalDB for leads SharePoint confirmed
+    for (const u of succeeded) {
+      u._lead.assignedTo = agentName;
+      if (u._wasSMSContacted) {
+        u._lead.status = "New";
+        u._lead.leadType = "Agent Lead";
+      }
+      if (typeof LocalDB !== "undefined") {
+        if (LocalDB.updateItem) await LocalDB.updateItem("leads", u._lead);
+        else if (LocalDB.saveItems) await LocalDB.saveItems("leads", [u._lead]);
+      }
+    }
+
+    if (failed.length === 0) {
+      UI.showToast(
+        `Successfully assigned ${succeeded.length} ${combinedLabel} to ${agentName}!`,
+        "success",
+      );
+    } else {
+      console.error("Partial Bulk Assign Failures:", failed);
+      UI.showToast(
+        `Assigned ${succeeded.length} ${combinedLabel} to ${agentName}, but ${failed.length} failed after retries.`,
+        "warning",
+      );
+    }
+
+    // Keep current filters locked on re-render
+    renderAssignLeads({
+      batch: selectedBatch,
+      type: selectedType,
+      state: selectedState,
+      status: selectedStatusFilter,
+      sort: selectedSort,
+    });
   } catch (err) {
     console.error("Bulk Assign Error:", err);
     UI.showToast("Failed to assign leads: " + err.message, "error");
@@ -4733,6 +4821,7 @@ function renderLeads() {
   // 1. Security & Data Prep
   State.selectedLeads.clear();
   const contractors = State.contractors.map((c) => c.name);
+  const isOptedOut = (l) => l.SMSOptOut === true || l.smsOptOut === true;
 
   // ==========================================
   // 🧠 THE BATCH CLUSTERER
@@ -4792,9 +4881,11 @@ function renderLeads() {
   const template = document.getElementById("tmpl-all-leads");
   const clone = template.content.cloneNode(true);
 
-  // 3. Header
-  clone.getElementById("leads-subtitle").textContent =
-    `// ${State.leads.length} total`;
+  // 3. Header (Live reference updated dynamically in updateTable)
+  const leadsSubtitle = clone.getElementById("leads-subtitle");
+  if (leadsSubtitle) {
+    leadsSubtitle.textContent = `// ${State.leads.length} total`;
+  }
 
   // ==========================================
   // 🚀 4. CSV IMPORTER WIRING
@@ -4917,7 +5008,6 @@ function renderLeads() {
       .map((t) => `<option value="${t}">${t}</option>`)
       .join("");
 
-    // 🚀 INJECTED: The new Delete Batch Trash Can Button AND Unassign No Replies Button
     agentFilter.parentNode.insertAdjacentHTML(
       "beforeend",
       `
@@ -4961,7 +5051,7 @@ function renderLeads() {
   const sortFilter = clone.querySelector("#filter-sort");
   const resetFiltersBtn = clone.querySelector("#leads-reset-filters");
   const deleteBatchBtn = clone.querySelector("#leads-delete-batch");
-  const unassignNoRepliesBtn = clone.querySelector("#leads-unassign-noreplies"); // 🚀 The new pointer
+  const unassignNoRepliesBtn = clone.querySelector("#leads-unassign-noreplies");
 
   if (batchFilter && State.filters.batch)
     batchFilter.value = State.filters.batch;
@@ -4971,7 +5061,7 @@ function renderLeads() {
   if (sortFilter && State.filters.sort) sortFilter.value = State.filters.sort;
 
   // ==========================================
-  // 🗑️ THE DELETE BATCH WORKFLOW (WYSIWYG VERSION)
+  // 🗑️ THE DELETE BATCH WORKFLOW ($BATCH 20)
   // ==========================================
   if (deleteBatchBtn) {
     deleteBatchBtn.addEventListener("click", () => {
@@ -4984,17 +5074,14 @@ function renderLeads() {
         return;
       }
 
-      // 1. Grab the base list respecting global filters (Search, Status, Agent)
       let baseLeads =
         typeof getFilteredLeads === "function"
           ? getFilteredLeads()
           : State.leads;
 
-      // 2. Grab the exact current values of the local dropdowns
       const selectedState = stateFilter ? stateFilter.value : "all";
       const selectedType = typeFilter ? typeFilter.value : "all";
 
-      // 3. Filter down so the trash can ONLY sees what the user sees
       const leadsToDelete = baseLeads.filter((l) => {
         const batchMatch = l._batchId === selectedBatch;
         const stateMatch =
@@ -5013,7 +5100,6 @@ function renderLeads() {
         return;
       }
 
-      // 1. Build the Safety Modal
       const overlay = document.createElement("div");
       overlay.style.cssText =
         "position:fixed; top:0; left:0; width:100vw; height:100vh; background:rgba(13, 27, 62, 0.6); z-index:9999; display:flex; align-items:center; justify-content:center; backdrop-filter: blur(3px);";
@@ -5039,42 +5125,38 @@ function renderLeads() {
       overlay.appendChild(modal);
       document.body.appendChild(overlay);
 
-      // 2. Modal Controls
-      document.getElementById("cancelBatchDelBtn").onclick = () =>
-        overlay.remove();
+      const cancelBtn = document.getElementById("cancelBatchDelBtn");
+      cancelBtn.onclick = () => overlay.remove();
 
       document.getElementById("confirmBatchDelBtn").onclick = async () => {
         const confirmBtn = document.getElementById("confirmBatchDelBtn");
-        confirmBtn.innerHTML = `<span>Deleting...</span>`;
-        confirmBtn.style.opacity = "0.7";
+        cancelBtn.disabled = true;
+        confirmBtn.style.opacity = "0.75";
         confirmBtn.disabled = true;
+        confirmBtn.textContent = `Deleting 0 / ${leadsToDelete.length}...`;
 
-        const idsToDelete = leadsToDelete.map((l) => l.id);
+        const updates = leadsToDelete.map((lead) => ({
+          id: lead.id,
+          fields: { Status: "Deleted" },
+          _lead: lead,
+        }));
 
         try {
-          const updatePromises = idsToDelete.map(async (id) => {
-            try {
-              await Graph.updateLead(id, { Status: "Deleted" });
-              return { id: id, success: true };
-            } catch (err) {
-              console.error(`Failed to delete lead: ${id}`, err);
-              return { id: id, success: false };
-            }
+          const { succeeded, failed } = await Graph.batchUpdateLeads(updates, {
+            batchSize: 20,
+            maxRetries: 3,
+            onProgress: (done, total) => {
+              confirmBtn.textContent = `Deleting ${done} / ${total}...`;
+            },
           });
 
-          const results = await Promise.all(updatePromises);
-          const successfulIds = results
-            .filter((res) => res.success === true)
-            .map((res) => res.id);
-          const failedCount = results.length - successfulIds.length;
+          const deletedIds = new Set(succeeded.map((u) => u.id));
+          State.leads = State.leads.filter((l) => !deletedIds.has(l.id));
 
-          State.leads = State.leads.filter(
-            (l) => !successfulIds.includes(l.id),
-          );
-
-          for (const id of successfulIds) {
-            if (typeof LocalDB !== "undefined")
+          if (typeof LocalDB !== "undefined" && LocalDB.deleteItem) {
+            for (const id of deletedIds) {
               await LocalDB.deleteItem("leads", id);
+            }
           }
 
           State.filters.batch = "all";
@@ -5082,17 +5164,21 @@ function renderLeads() {
           overlay.remove();
           renderLeads();
 
-          if (failedCount > 0) {
+          if (failed.length > 0) {
+            console.error("Failed batch deletes:", failed);
             alert(
-              `Batch complete, but ${failedCount} leads failed to delete. They will remain on your screen.`,
+              `Deleted ${succeeded.length} leads, but ${failed.length} failed after retries. They remain on your screen.`,
             );
+          } else if (typeof UI !== "undefined" && UI.showToast) {
+            UI.showToast(`🗑️ Deleted ${succeeded.length} leads.`, "success");
           }
         } catch (error) {
           console.error("Catastrophic batch failure:", error);
           alert(
             "Network error: Could not process the batch. Check the console.",
           );
-          confirmBtn.innerHTML = `Wipe Leads`;
+          cancelBtn.disabled = false;
+          confirmBtn.textContent = "Wipe Leads";
           confirmBtn.style.opacity = "1";
           confirmBtn.disabled = false;
         }
@@ -5101,22 +5187,19 @@ function renderLeads() {
   }
 
   // ==========================================
-  // 🚀 THE BULK UNASSIGN NO REPLIES WORKFLOW
+  // 🚀 BULK UNASSIGN NO REPLIES ($BATCH 20)
   // ==========================================
   if (unassignNoRepliesBtn) {
-    unassignNoRepliesBtn.addEventListener("click", () => {
-      // 1. Grab base list respecting global filters
+    unassignNoRepliesBtn.addEventListener("click", async () => {
       let baseLeads =
         typeof getFilteredLeads === "function"
           ? getFilteredLeads()
           : State.leads;
 
-      // 2. Grab exact current local dropdowns
       const selectedBatch = batchFilter ? batchFilter.value : "all";
       const selectedState = stateFilter ? stateFilter.value : "all";
       const selectedType = typeFilter ? typeFilter.value : "all";
 
-      // 3. Filter down so we only grab exactly what the user is currently looking at
       const leadsToUnassign = baseLeads.filter((l) => {
         const batchMatch =
           selectedBatch === "all" || l._batchId === selectedBatch;
@@ -5128,11 +5211,13 @@ function renderLeads() {
           (l.leadType &&
             l.leadType.toLowerCase() === selectedType.toLowerCase());
 
-        // 🚀 THE NEW MAGIC GATE: Must be assigned AND sitting in "SMS Contacted"
-        const isAssigned = !!l.assignedTo;
-        const isNoReply = l.status === "SMS Contacted";
-
-        return batchMatch && stateMatch && typeMatch && isAssigned && isNoReply;
+        return (
+          batchMatch &&
+          stateMatch &&
+          typeMatch &&
+          !!l.assignedTo &&
+          l.status === "SMS Contacted"
+        );
       });
 
       if (leadsToUnassign.length === 0) {
@@ -5149,58 +5234,74 @@ function renderLeads() {
         return;
       }
 
-      const totalFound = leadsToUnassign.length;
-
       if (
         !confirm(
-          `You are about to strip the assigned agent from ${totalFound} automated "SMS Contacted" leads in this view.\n\nThey will be sent back to the unassigned queue. Proceed?`,
+          `You are about to strip the assigned agent from ${leadsToUnassign.length} automated "SMS Contacted" leads in this view.\n\nThey will be sent back to the unassigned queue in batches of 20. Proceed?`,
         )
       ) {
         return;
       }
 
+      unassignNoRepliesBtn.disabled = true;
+      const originalHtml = unassignNoRepliesBtn.innerHTML;
       if (typeof setLoading === "function") setLoading(true);
 
-      const updatePromises = leadsToUnassign.map(async (lead) => {
-        try {
-          await Graph.updateLead(lead.id, { Agent_x0020_Assigned: "" });
-          // Instantly update local state so the UI snaps back
-          lead.assignedTo = "";
-          return { success: true };
-        } catch (err) {
-          console.error(`Failed to unassign lead: ${lead.id}`, err);
-          return { success: false };
-        }
-      });
+      const updates = leadsToUnassign.map((lead) => ({
+        id: lead.id,
+        fields: { Agent_x0020_Assigned: "" },
+        _lead: lead,
+      }));
 
-      Promise.all(updatePromises)
-        .then((results) => {
-          const successCount = results.filter((r) => r.success).length;
-          const failCount = results.length - successCount;
+      try {
+        const { succeeded, failed } = await Graph.batchUpdateLeads(updates, {
+          batchSize: 20,
+          maxRetries: 3,
+          onProgress: (done, total) => {
+            unassignNoRepliesBtn.innerHTML = `<span style="font-size:11px;font-weight:700;">${done}/${total}</span>`;
+          },
+        });
 
-          if (typeof setLoading === "function") setLoading(false);
-          renderLeads();
+        const updatedLeads = succeeded.map((u) => {
+          u._lead.assignedTo = "";
+          return u._lead;
+        });
 
-          if (typeof UI !== "undefined" && UI.showToast) {
-            if (failCount === 0) {
-              UI.showToast(
-                `✅ Successfully unassigned ${successCount} leads!`,
-                "success",
-              );
-            } else {
-              UI.showToast(
-                `⚠️ Unassigned ${successCount} leads, but ${failCount} failed.`,
-                "warning",
-              );
+        if (typeof LocalDB !== "undefined" && updatedLeads.length > 0) {
+          if (LocalDB.saveItems) {
+            await LocalDB.saveItems("leads", updatedLeads);
+          } else if (LocalDB.updateItem) {
+            for (const lead of updatedLeads) {
+              await LocalDB.updateItem("leads", lead);
             }
           }
-        })
-        .catch((err) => {
-          if (typeof setLoading === "function") setLoading(false);
-          console.error("Batch unassign completely failed", err);
-          if (typeof UI !== "undefined" && UI.showToast)
-            UI.showToast("Network error while unassigning leads.", "error");
-        });
+        }
+
+        renderLeads();
+
+        if (typeof UI !== "undefined" && UI.showToast) {
+          if (failed.length === 0) {
+            UI.showToast(
+              `✅ Successfully unassigned ${succeeded.length} leads!`,
+              "success",
+            );
+          } else {
+            console.error("Failed unassigns:", failed);
+            UI.showToast(
+              `⚠️ Unassigned ${succeeded.length} leads, ${failed.length} failed after retries.`,
+              "warning",
+            );
+          }
+        }
+      } catch (err) {
+        console.error("Batch unassign failed:", err);
+        if (typeof UI !== "undefined" && UI.showToast) {
+          UI.showToast("Network error while unassigning leads.", "error");
+        }
+      } finally {
+        unassignNoRepliesBtn.disabled = false;
+        unassignNoRepliesBtn.innerHTML = originalHtml;
+        if (typeof setLoading === "function") setLoading(false);
+      }
     });
   }
 
@@ -5299,7 +5400,6 @@ function renderLeads() {
       return batchMatch && stateMatch && typeMatch;
     });
 
-    // 🚀 BLAZING FAST SORT (Uses the cached variables)
     filtered.sort((a, b) => {
       if (selectedSort === "least_worked") {
         return a._prevCount - b._prevCount || b._time - a._time;
@@ -5311,6 +5411,42 @@ function renderLeads() {
     });
 
     const total = filtered.length;
+
+    // 📊 LIVE FILTERED NO REPLIES & OPT-OUT COUNTERS
+    let noRepliesCount = 0;
+    let optOutNoReplies = 0;
+    let optOutCount = 0;
+    for (let i = 0; i < filtered.length; i++) {
+      const l = filtered[i];
+      const optOut = isOptedOut(l);
+      if (optOut) optOutCount++;
+      if (l.status === "SMS Contacted") {
+        if (optOut) optOutNoReplies++;
+        else noRepliesCount++;
+      }
+    }
+
+    if (leadsSubtitle) {
+      const noReplyTitle =
+        optOutNoReplies > 0
+          ? `${noRepliesCount} workable SMS Contacted leads (${optOutNoReplies} additional SMS Contacted leads are opted out)`
+          : `${noRepliesCount} workable SMS Contacted leads`;
+
+      leadsSubtitle.innerHTML = `
+        // ${total.toLocaleString()} of ${State.leads.length.toLocaleString()} shown
+        <span title="${noReplyTitle}" style="display:inline-flex; align-items:center; background:rgba(249, 115, 22, 0.14); color:#ea580c; border:1px solid rgba(249, 115, 22, 0.3); padding:2px 8px; border-radius:12px; font-size:12px; font-weight:700; margin-left:8px; cursor:help;">
+          No Replies: ${noRepliesCount.toLocaleString()}
+        </span>
+        ${
+          optOutCount > 0
+            ? `<span title="${optOutCount} leads in this view have SMSOptOut enabled" style="display:inline-flex; align-items:center; background:rgba(239, 68, 68, 0.12); color:#dc2626; border:1px solid rgba(239, 68, 68, 0.25); padding:2px 8px; border-radius:12px; font-size:12px; font-weight:700; margin-left:6px; cursor:help;">
+                Opted Out: ${optOutCount.toLocaleString()}
+              </span>`
+            : ""
+        }
+      `;
+    }
+
     const totalPages = Math.max(1, Math.ceil(total / itemsPerPage));
 
     if (currentPage > totalPages) currentPage = totalPages;
@@ -5334,7 +5470,7 @@ function renderLeads() {
     if (tableWrap) {
       tableWrap.replaceChildren(renderLeadsTable(displayLeads));
     }
-    // 🚀 NON-BLOCKING CHART RENDER: Paints the table instantly, calculates chart math next frame
+
     setTimeout(() => {
       PipelineInsights.updateLive(
         "insights-selector-main",
@@ -5358,7 +5494,6 @@ function renderLeads() {
     });
 
   const handleFilterChange = (e) => {
-    // 1. Instantly save the filter selections to state
     State.filters.search = searchInput ? searchInput.value : "";
     State.filters.status = statusFilter ? statusFilter.value : "all";
     State.filters.assignedTo = agentFilter ? agentFilter.value : "all";
@@ -5369,13 +5504,10 @@ function renderLeads() {
 
     currentPage = 1;
 
-    // If the Batch filter changed, update the cascading options instantly
     if (e && e.target === batchFilter) {
       updateDynamicDropdowns();
     }
 
-    // 🚀 THE PERFORMANCE FIX: Defer the table calculation to the next CPU cycle.
-    // This allows the dropdown menu to visually close smoothly before processing data.
     requestAnimationFrame(() => {
       setTimeout(() => {
         updateTable();
@@ -5389,7 +5521,7 @@ function renderLeads() {
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(() => {
         handleFilterChange(e);
-      }, 300); // Waits 300ms after the last keystroke before updating
+      }, 300);
     });
   }
   if (statusFilter) statusFilter.addEventListener("change", handleFilterChange);
@@ -5399,7 +5531,6 @@ function renderLeads() {
   if (typeFilter) typeFilter.addEventListener("change", handleFilterChange);
   if (sortFilter) sortFilter.addEventListener("change", handleFilterChange);
 
-  // 🚀 THE RESET LISTENER (Resets all inputs AND the global State object)
   if (resetFiltersBtn) {
     resetFiltersBtn.addEventListener("click", () => {
       if (searchInput) searchInput.value = "";

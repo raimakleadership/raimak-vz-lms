@@ -679,6 +679,167 @@ const Graph = (() => {
     }
   }
 
+  async function batchUpdateLeads(
+    updates,
+    { batchSize = 20, maxRetries = 3, onProgress = null } = {},
+  ) {
+    // updates format: [{ id: "123", fields: { Status: "SMS Contacted" } }, ...]
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { succeeded: [], failed: [] };
+    }
+
+    await resolveSiteIds();
+
+    const succeeded = [];
+    const failed = [];
+    let completed = 0;
+
+    for (let i = 0; i < updates.length; i += batchSize) {
+      let pending = updates.slice(i, i + batchSize);
+      let attempt = 0;
+
+      while (pending.length > 0) {
+        const token = await Auth.getToken();
+        if (!token) {
+          console.warn("No auth token available — redirecting to sign in.");
+          Auth.signIn();
+          pending.forEach((item) =>
+            failed.push({ item, status: 401, error: "No auth token" }),
+          );
+          return { succeeded, failed };
+        }
+
+        const payload = {
+          requests: pending.map((item, idx) => ({
+            id: String(idx + 1),
+            method: "PATCH",
+            url: `/sites/${siteIds.team}/lists/${lists.leadsList}/items/${item.id}/fields`,
+            headers: {
+              "Content-Type": "application/json",
+              "If-Match": "*",
+            },
+            body: item.fields,
+          })),
+        };
+
+        let res;
+        try {
+          res = await fetch(base + "/$batch", {
+            method: "POST",
+            headers: {
+              Authorization: "Bearer " + token,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          });
+        } catch (netErr) {
+          attempt++;
+          if (attempt > maxRetries) {
+            pending.forEach((item) =>
+              failed.push({ item, status: 0, error: netErr.message }),
+            );
+            break;
+          }
+          await new Promise((r) => setTimeout(r, Math.pow(2, attempt) * 1000));
+          continue;
+        }
+
+        // Outer-level throttle or transient service error
+        if (res.status === 429 || res.status === 503 || res.status === 504) {
+          attempt++;
+          if (attempt > maxRetries) {
+            pending.forEach((item) =>
+              failed.push({
+                item,
+                status: res.status,
+                error: "Outer throttle",
+              }),
+            );
+            break;
+          }
+          const parsedRetry = parseInt(
+            res.headers.get("Retry-After") || "",
+            10,
+          );
+          const waitMs = !isNaN(parsedRetry)
+            ? parsedRetry * 1000
+            : Math.pow(2, attempt) * 1000;
+          console.warn(
+            `Graph $batch throttled (${res.status}). Pausing ${waitMs}ms...`,
+          );
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => "");
+          pending.forEach((item) =>
+            failed.push({ item, status: res.status, error: errText }),
+          );
+          break;
+        }
+
+        const data = await res.json();
+        const nextRetry = [];
+        let maxRetryAfterSec = 0;
+
+        for (const r of data.responses || []) {
+          const original = pending[parseInt(r.id, 10) - 1];
+          if (!original) continue;
+
+          if (r.status >= 200 && r.status < 300) {
+            succeeded.push(original);
+            completed++;
+          } else if (r.status === 429 || r.status === 503 || r.status === 504) {
+            nextRetry.push(original);
+            const hdrs = r.headers || {};
+            const parsedRa = parseInt(
+              hdrs["Retry-After"] || hdrs["retry-after"] || "",
+              10,
+            );
+            if (!isNaN(parsedRa) && parsedRa > maxRetryAfterSec) {
+              maxRetryAfterSec = parsedRa;
+            }
+          } else {
+            failed.push({ item: original, status: r.status, error: r.body });
+          }
+        }
+
+        if (typeof onProgress === "function") {
+          onProgress(completed, updates.length, failed.length);
+        }
+
+        if (nextRetry.length > 0 && attempt < maxRetries) {
+          attempt++;
+          const waitMs = Math.max(
+            maxRetryAfterSec * 1000,
+            Math.pow(2, attempt) * 1000,
+          );
+          console.warn(
+            `Retrying ${nextRetry.length} throttled item(s) in ${waitMs}ms (Attempt ${attempt}/${maxRetries})...`,
+          );
+          await new Promise((r) => setTimeout(r, waitMs));
+          pending = nextRetry;
+        } else {
+          nextRetry.forEach((item) =>
+            failed.push({
+              item,
+              status: 429,
+              error: "Max retries exceeded",
+            }),
+          );
+          pending = [];
+        }
+      }
+
+      // Short pause between 20-item batches to keep SharePoint happy on big runs
+      if (i + batchSize < updates.length) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+
+    return { succeeded, failed };
+  }
   /*  async function deleteLead(itemId) {
     await resolveSiteIds();
     const url =
@@ -1523,6 +1684,7 @@ const Graph = (() => {
     getLeads,
     addLead,
     updateLead,
+    batchUpdateLeads,
     assignAgent,
     recycleLead,
     getNextLeadForAgent,
