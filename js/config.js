@@ -55,7 +55,7 @@ const Config = {
     "Sold",
     "Not Interested",
     "FNQ",
-    "Already has VZ",
+    "Already has Fiber",
     "TDM",
     "D2D Lead",
   ],
@@ -116,7 +116,7 @@ const Config = {
     initial:
       "Hi {FirstName}, this is {AgentName} on behalf of Frontier by Verizon! Do you currently use AT&T, T-Mobile, Spectrum Mobile, Xfinity Mobile, Boost, Cricket, or another wireless provider? As a Frontier customer, you may qualify for Verizon plans as low as $30/line, special switcher promotions, and discounts on new phones.\nReply YES if you'd like to see what Verizon offers are available for your account.\n\nReply STOP to opt out.",
     followup:
-      "Hi {FirstName}, following up on your Verizon & Frontier bundle savings! Don't leave that $15/mo Frontier bill discount and free Verizon perk on the table. Want me to run a quick quote for your mobile lines today?\n\nReply STOP to opt out.",
+      "Hi {FirstName}, {AgentName} reaching back out on behalf of Frontier by Verizon. Bundling Verizon wireless with your Frontier service may qualify you for $15/mo off your Frontier bill, plus plans as low as $30/line.\n\nReply YES for a quick quote.\n\nReply STOP to opt out.",
     scheduling:
       "Hi {FirstName}, this is {AgentName} with Verizon. I have a few open slots this week to get your Verizon mobile lines activated and lock in your $15/mo Frontier discount. Does morning or afternoon work better for a quick call?\n\nReply STOP to opt out.",
     contact1:

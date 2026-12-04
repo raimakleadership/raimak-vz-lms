@@ -4275,34 +4275,219 @@ function renderAutomation() {
 
   const template = document.getElementById("tmpl-automation");
   const clone = template.content.cloneNode(true);
+  const isContractor = isContractorUser();
 
-  if (!isContractorUser()) {
+  // Hide the old status dropdown while keeping it in the DOM for Automation.filterAudience()
+  const statusSelect = clone.getElementById("auto-filter-status");
+  if (statusSelect) {
+    statusSelect.innerHTML = `
+      <option value="New">New</option>
+      <option value="SMS Contacted">SMS Contacted</option>
+      <option value="SMS Contacted 2">SMS Contacted 2</option>
+    `;
+    statusSelect.value = "New";
+    statusSelect.style.display = "none";
+
+    const statusLabel = clone.querySelector('label[for="auto-filter-status"]');
+    if (statusLabel) statusLabel.style.display = "none";
+
+    const parent = statusSelect.parentElement;
+    if (
+      parent &&
+      parent.querySelectorAll("select, input, button").length === 1
+    ) {
+      parent.style.display = "none";
+    }
+  }
+
+  // Locate the recipient table (and its scroll container if present)
+  const tbody = clone.getElementById("auto-recipient-tbody");
+  const table = tbody ? tbody.closest("table") : null;
+  const tableContainer =
+    (table && table.closest(".table-wrap")) || table || null;
+
+  if (!isContractor) {
+    // 1. Reset to Default Button
     const saveBtn = clone.querySelector(
       'button[onclick*="saveCurrentTemplate"]',
     );
-    const resetBtn = document.createElement("button");
-    resetBtn.className = "btn-ghost";
-    resetBtn.style.cssText =
-      "color: #f97316; margin-left: 8px; padding: 6px 12px; font-size: 13px;";
-    resetBtn.innerHTML = `
-      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="vertical-align: middle; margin-right: 4px; margin-top: -2px;">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-      </svg>
-      Reset to Default
+    if (saveBtn && saveBtn.parentNode) {
+      const resetBtn = document.createElement("button");
+      resetBtn.className = "btn-ghost";
+      resetBtn.style.cssText =
+        "color: #f97316; margin-left: 8px; padding: 6px 12px; font-size: 13px;";
+      resetBtn.innerHTML = `
+        <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="vertical-align: middle; margin-right: 4px; margin-top: -2px;">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        </svg>
+        Reset to Default
+      `;
+      resetBtn.onclick = () => Automation.resetCurrentTemplate();
+      saveBtn.parentNode.insertBefore(resetBtn, saveBtn.nextSibling);
+    }
+
+    // 2. Inject 3-Step Bar above the table
+    if (tableContainer && tableContainer.parentNode) {
+      const stepBar = document.createElement("div");
+      stepBar.id = "auto-wave-stepper";
+      stepBar.style.cssText =
+        "display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:rgba(148, 163, 184, 0.08); border:1px solid rgba(148, 163, 184, 0.2);";
+
+      stepBar.innerHTML = `
+        <button type="button" class="auto-wave-btn" data-wave="New" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          1. New <span class="wave-count" data-count-for="New" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span style="color:#64748b; font-size:12px;">&rarr;</span>
+        <button type="button" class="auto-wave-btn" data-wave="SMS Contacted" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          2. SMS Contacted <span class="wave-count" data-count-for="SMS Contacted" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span style="color:#64748b; font-size:12px;">&rarr;</span>
+        <button type="button" class="auto-wave-btn" data-wave="SMS Contacted 2" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          3. SMS Contacted 2 <span class="wave-count" data-count-for="SMS Contacted 2" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span id="auto-wave-cooldown-note" style="margin-left:auto; font-size:11px; color:#94a3b8; display:none;"></span>
+      `;
+
+      tableContainer.parentNode.insertBefore(stepBar, tableContainer);
+    }
+  }
+
+  // 3. Inject Quick Quantity Bar (above table) & Pagination Bar (below table)
+  if (tableContainer && tableContainer.parentNode) {
+    const qtyBar = document.createElement("div");
+    qtyBar.id = "auto-qty-bar";
+    qtyBar.style.cssText =
+      "display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:rgba(37, 99, 235, 0.06); border:1px solid rgba(37, 99, 235, 0.2);";
+
+    qtyBar.innerHTML = `
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span style="font-size:12px; font-weight:700; color:var(--text-1, #cbd5e1);">Blast Qty:</span>
+        <input type="number" id="auto-qty-input" class="form-input" min="1" placeholder="e.g. 250" style="width:110px; padding:5px 8px; height:auto; font-size:13px;">
+        <button type="button" id="auto-qty-apply" class="btn-primary" style="padding:5px 12px; font-size:12px;">Select Qty</button>
+        <button type="button" id="auto-qty-clear" class="btn-ghost" style="padding:5px 10px; font-size:12px; color:#94a3b8;">Clear</button>
+      </div>
+      <span id="auto-eligible-summary" style="font-family:var(--font-mono, monospace); font-size:12px; color:#94a3b8;">Showing 0 of 0 eligible</span>
     `;
-    resetBtn.onclick = () => Automation.resetCurrentTemplate();
-    saveBtn.parentNode.insertBefore(resetBtn, saveBtn.nextSibling);
+
+    tableContainer.parentNode.insertBefore(qtyBar, tableContainer);
+
+    const paginationBar = document.createElement("div");
+    paginationBar.id = "auto-pagination-bar";
+    paginationBar.style.cssText =
+      "display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:10px 0 4px 0;";
+
+    paginationBar.innerHTML = `
+      <button type="button" id="auto-prev-page" class="btn-secondary" style="padding:5px 12px; font-size:12px;">&larr; Prev</button>
+      <span id="auto-page-indicator" style="font-family:var(--font-mono, monospace); font-size:12px; font-weight:600; min-width:85px; text-align:center;">Pg 1 / 1</span>
+      <button type="button" id="auto-next-page" class="btn-secondary" style="padding:5px 12px; font-size:12px;">Next &rarr;</button>
+    `;
+
+    tableContainer.parentNode.insertBefore(
+      paginationBar,
+      tableContainer.nextSibling,
+    );
   }
 
   mainContent.appendChild(clone);
+
+  // 4. Wire up Quantity & Pagination Controls
+  const qtyInput = document.getElementById("auto-qty-input");
+  const qtyApplyBtn = document.getElementById("auto-qty-apply");
+  const qtyClearBtn = document.getElementById("auto-qty-clear");
+  const prevPageBtn = document.getElementById("auto-prev-page");
+  const nextPageBtn = document.getElementById("auto-next-page");
+
+  if (qtyApplyBtn) {
+    qtyApplyBtn.addEventListener("click", () => Automation.selectByQuantity());
+  }
+  if (qtyInput) {
+    qtyInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        Automation.selectByQuantity();
+      }
+    });
+  }
+  if (qtyClearBtn) {
+    qtyClearBtn.addEventListener("click", () => Automation.clearSelection());
+  }
+  if (prevPageBtn) {
+    prevPageBtn.addEventListener("click", () => Automation.changePage(-1));
+  }
+  if (nextPageBtn) {
+    nextPageBtn.addEventListener("click", () => Automation.changePage(1));
+  }
+
+  // 5. Wire up 3-Step Bar (Admins Only)
+  if (!isContractor) {
+    const hiddenStatus = document.getElementById("auto-filter-status");
+    const agentSelect = document.getElementById("auto-filter-agent");
+    const stepButtons = document.querySelectorAll(".auto-wave-btn");
+    const cooldownNote = document.getElementById("auto-wave-cooldown-note");
+
+    const syncStepUI = () => {
+      const counts = Automation.getStepCounts();
+      const activeStep = hiddenStatus ? hiddenStatus.value : "New";
+
+      stepButtons.forEach((btn) => {
+        const step = btn.getAttribute("data-wave");
+        const isActive = step === activeStep;
+        const countSpan = btn.querySelector(".wave-count");
+        if (countSpan && counts[step] !== undefined) {
+          countSpan.textContent = `(${counts[step].toLocaleString()})`;
+        }
+
+        if (isActive) {
+          btn.style.background = "#2563eb";
+          btn.style.color = "#ffffff";
+          btn.style.border = "1px solid #2563eb";
+        } else {
+          btn.style.background = "transparent";
+          btn.style.color = "var(--text-1, #cbd5e1)";
+          btn.style.border = "1px solid rgba(148, 163, 184, 0.3)";
+        }
+      });
+
+      if (cooldownNote) {
+        if (counts.coolingDown > 0) {
+          const hrs = Config?.autoBlastCooldownHours ?? 48;
+          cooldownNote.textContent = `${counts.coolingDown.toLocaleString()} waiting on ${hrs}h cooldown`;
+          cooldownNote.style.display = "inline";
+        } else {
+          cooldownNote.style.display = "none";
+        }
+      }
+    };
+
+    Automation.refreshWaveUI = syncStepUI;
+
+    stepButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (hiddenStatus) hiddenStatus.value = btn.getAttribute("data-wave");
+        if (qtyInput) qtyInput.value = "";
+        Automation.filterAudience();
+      });
+    });
+
+    if (agentSelect) {
+      agentSelect.addEventListener("change", () => {
+        if (qtyInput) qtyInput.value = "";
+        syncStepUI();
+      });
+    }
+  } else {
+    Automation.refreshWaveUI = null;
+  }
 
   Automation.loadTemplate("initial");
   Automation.filterAudience();
 
   if (Automation.isBlastRunning) {
     const launchBtn = document.getElementById("btn-launch-campaign");
-    launchBtn.disabled = true;
-    launchBtn.innerHTML = `<span>BLAST IN PROGRESS...</span>`;
+    if (launchBtn) {
+      launchBtn.disabled = true;
+      launchBtn.innerHTML = `<span>BLAST IN PROGRESS...</span>`;
+    }
   }
 }
 
@@ -4310,6 +4495,10 @@ const Automation = {
   isBlastRunning: false,
   selectedRecipients: new Set(),
   currentTemplateKey: "initial",
+  filteredLeads: [],
+  currentPage: 1,
+  pageSize: 50,
+  _smsIndexCache: null,
 
   // 1. Storage Helper
   getTemplates() {
@@ -4336,13 +4525,11 @@ const Automation = {
         textarea.style.opacity = "0.8";
         textarea.style.border = "1px solid #333";
 
-        // Hide the Post Message Action row
         const postStatusEl = document.getElementById("auto-post-status");
         if (postStatusEl && postStatusEl.parentElement) {
           postStatusEl.parentElement.style.display = "none";
         }
 
-        // Restrict status filter options to "New" only
         const statusSelect = document.getElementById("auto-filter-status");
         if (statusSelect) {
           statusSelect.innerHTML = '<option value="New">New</option>';
@@ -4361,9 +4548,176 @@ const Automation = {
     }
   },
 
-  // 4. Save Custom Edits to localStorage
+  // 3. Fast Cached SMS History Index (Prevents O(N*M) browser hangs)
+  getSmsIndex() {
+    const hist = Array.isArray(State?.smsHistory) ? State.smsHistory : [];
+    const last = hist.length ? hist[hist.length - 1] : null;
+    const cacheKey = `${hist.length}_${last?.id || ""}_${last?.timestamp || ""}`;
+
+    if (this._smsIndexCache && this._smsIndexCache.key === cacheKey) {
+      return this._smsIndexCache;
+    }
+
+    const inboundPhones = new Set();
+    const lastOutboundMs = new Map();
+
+    for (let i = 0; i < hist.length; i++) {
+      const m = hist[i];
+      const digits = String(m.cbr || "").replace(/\D/g, "");
+      if (digits.length < 10) continue;
+      const p10 = digits.slice(-10);
+
+      const dir = (m.direction || "").toLowerCase();
+      if (dir === "inbound") {
+        inboundPhones.add(p10);
+      } else if (dir === "outbound") {
+        if (
+          /fail|undeliver|error|reject|block|bounce/i.test(
+            String(m.status || ""),
+          )
+        ) {
+          continue;
+        }
+        const ts = m.timestamp ? new Date(m.timestamp).getTime() : NaN;
+        if (!isNaN(ts)) {
+          const prev = lastOutboundMs.get(p10) || 0;
+          if (ts > prev) lastOutboundMs.set(p10, ts);
+        }
+      }
+    }
+
+    this._smsIndexCache = { key: cacheKey, inboundPhones, lastOutboundMs };
+    return this._smsIndexCache;
+  },
+
+  getLeadPhones(lead) {
+    const rawList = [lead.cbr, lead.CBR, lead.phone, lead.btn, lead.BTN];
+    const phones = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const d = String(rawList[i] || "").replace(/\D/g, "");
+      if (d.length >= 10) {
+        const p10 = d.slice(-10);
+        if (!phones.includes(p10)) phones.push(p10);
+      }
+    }
+    return phones;
+  },
+
+  hasLeadReplied(lead, smsIndex = null) {
+    const idx = smsIndex || this.getSmsIndex();
+    const phones = this.getLeadPhones(lead);
+    for (let i = 0; i < phones.length; i++) {
+      if (idx.inboundPhones.has(phones[i])) return true;
+    }
+    return false;
+  },
+
+  // 4. Status Progression Helper (Wave 1 -> Wave 2 -> Wave 3)
+  getNextBlastStatus(currentStatus) {
+    if (currentStatus === "SMS Contacted") return "SMS Contacted 2";
+    if (currentStatus === "SMS Contacted 2") return "SMS Contacted 3";
+    return "SMS Contacted";
+  },
+
+  // 5. Cooldown Shield (Instant O(1) lookup via SMS Index)
+  isInSmsCooldown(lead, smsIndex = null) {
+    const cooldownHours = Config?.autoBlastCooldownHours ?? 48;
+    if (cooldownHours <= 0) return false;
+
+    let lastTouchMs = lead.SMSLastContacted
+      ? new Date(lead.SMSLastContacted).getTime()
+      : NaN;
+
+    if (isNaN(lastTouchMs)) {
+      const idx = smsIndex || this.getSmsIndex();
+      const phones = this.getLeadPhones(lead);
+      let maxTs = 0;
+      for (let i = 0; i < phones.length; i++) {
+        const ts = idx.lastOutboundMs.get(phones[i]) || 0;
+        if (ts > maxTs) maxTs = ts;
+      }
+      if (maxTs > 0) lastTouchMs = maxTs;
+    }
+
+    if (isNaN(lastTouchMs) || lastTouchMs <= 0) return false;
+    return (Date.now() - lastTouchMs) / 3600000 < cooldownHours;
+  },
+
+  getUserContext() {
+    const user = State.currentUser;
+    const userName = ((user && user.name) || "").toLowerCase().trim();
+    const userEmail = ((user && user.email) || "").toLowerCase().trim();
+    const contractor = (State.contractors || []).find(
+      (c) =>
+        (c.email || "").toLowerCase().trim() === userEmail ||
+        (c.name || "").toLowerCase().trim() === userName,
+    );
+    const agentName = contractor
+      ? contractor.name.toLowerCase().trim()
+      : userName;
+    return { userName, userEmail, agentName };
+  },
+
+  // Shared counts for the 3-step bar (guaranteed to match filterAudience 1:1)
+  getStepCounts() {
+    const counts = {
+      New: 0,
+      "SMS Contacted": 0,
+      "SMS Contacted 2": 0,
+      coolingDown: 0,
+    };
+
+    const agentFilter =
+      (document.getElementById("auto-filter-agent") || {}).value || "me";
+    const { userName, userEmail, agentName } = this.getUserContext();
+    const smsIndex = this.getSmsIndex();
+    const leads = State.leads || [];
+
+    for (let i = 0; i < leads.length; i++) {
+      const l = leads[i];
+      if (!l || !l.id) continue;
+      if (l.SMSOptOut === true || l.smsOptOut === true) continue;
+      if (l.verifiedYes === true) continue;
+      if (l.SMSUnread === true || l.smsUnread === true) continue;
+      if (l.status === "SMS Contacted 3") continue;
+      if (Config.terminalStatuses && Config.terminalStatuses.includes(l.status))
+        continue;
+
+      const rawPhone = l.phone || l.cbr || l.CBR || "";
+      if (String(rawPhone).replace(/\D/g, "").length < 10) continue;
+
+      if (agentFilter === "me") {
+        const assigned = (l.assignedTo || "").toLowerCase().trim();
+        if (
+          !assigned ||
+          (assigned !== agentName &&
+            assigned !== userName &&
+            assigned !== userEmail)
+        ) {
+          continue;
+        }
+      }
+
+      const st = l.status || "New";
+      if (st === "New") {
+        counts.New++;
+      } else if (st === "SMS Contacted" || st === "SMS Contacted 2") {
+        // Only count true no-replies after New
+        if (this.hasLeadReplied(l, smsIndex)) continue;
+
+        if (this.isInSmsCooldown(l, smsIndex)) {
+          counts.coolingDown++;
+        } else {
+          counts[st]++;
+        }
+      }
+    }
+
+    return counts;
+  },
+
+  // 6. Save Custom Edits to localStorage
   saveCurrentTemplate() {
-    // 🚀 SECURITY WALL
     if (typeof isContractorUser === "function" && isContractorUser()) {
       if (typeof UI !== "undefined" && UI.showToast) {
         UI.showToast("Contractors cannot edit master templates.", "error");
@@ -4382,9 +4736,8 @@ const Automation = {
     this.updatePreview();
   },
 
-  // 5. One-Click Merge Tag Inserter
+  // 7. One-Click Merge Tag Inserter
   insertTag(tag) {
-    // 🚀 SECURITY WALL
     if (typeof isContractorUser === "function" && isContractorUser()) return;
 
     const textarea = document.getElementById("auto-template-body");
@@ -4401,54 +4754,50 @@ const Automation = {
     this.updatePreview();
   },
 
-  // 6. Audience Filter & TCPA/Opt-Out Shield
+  // 8. Audience Filter (Fast + Paginated + No-Reply Shield)
   filterAudience() {
     const isContractor =
       typeof isContractorUser === "function" && isContractorUser();
 
-    // 🚀 CONTRACTOR STATUS LOCK: Always evaluate as "New"
     const statusFilter = isContractor
       ? "New"
-      : (document.getElementById("auto-filter-status") || {}).value || "all";
+      : (document.getElementById("auto-filter-status") || {}).value || "New";
 
     const agentFilter =
       (document.getElementById("auto-filter-agent") || {}).value || "me";
 
-    const user = State.currentUser;
-    const userName = ((user && user.name) || "").toLowerCase().trim();
-    const userEmail = ((user && user.email) || "").toLowerCase().trim();
+    const { userName, userEmail, agentName } = this.getUserContext();
+    const smsIndex = this.getSmsIndex();
 
-    const contractor = (State.contractors || []).find(
-      (c) =>
-        (c.email || "").toLowerCase().trim() === userEmail ||
-        (c.name || "").toLowerCase().trim() === userName,
-    );
-    const agentName = contractor
-      ? contractor.name.toLowerCase().trim()
-      : userName;
-
-    // Filter leads safely
     const eligibleLeads = (State.leads || []).filter((l) => {
-      // 🛑 TCPA CIRCUIT BREAKER: Never include opted-out contacts
+      if (!l || !l.id) return false;
+
+      // TCPA, VIP, and active conversation shields
       if (l.SMSOptOut === true || l.smsOptOut === true) return false;
-
-      // 🛑 THE VIP SHIELD: Never let automation touch a lead that is actively being worked!
       if (l.verifiedYes === true) return false;
-
-      // 🛑 THE ACTIVE CONVERSATION SHIELD: Never blast a lead waiting for a human reply!
       if (l.SMSUnread === true || l.smsUnread === true) return false;
 
-      // Must have a valid phone number (Phone or CBR)
+      // Hard cap: Never automate a 4th touch
+      if (l.status === "SMS Contacted 3") return false;
+
+      // Must have a valid phone number
       const rawPhone = l.phone || l.cbr || l.CBR || "";
-      const cleanPhone = String(rawPhone).replace(/\D/g, "");
-      if (cleanPhone.length < 10) return false;
+      if (String(rawPhone).replace(/\D/g, "").length < 10) return false;
 
       // Ignore terminal statuses
       if (Config.terminalStatuses && Config.terminalStatuses.includes(l.status))
         return false;
 
+      const leadStatus = l.status || "New";
+
       // Status Match
-      if (statusFilter !== "all" && l.status !== statusFilter) return false;
+      if (statusFilter !== "all" && leadStatus !== statusFilter) return false;
+
+      // Post-New shields: Exclude anyone who already replied + enforce cooldown
+      if (leadStatus !== "New") {
+        if (this.hasLeadReplied(l, smsIndex)) return false;
+        if (this.isInSmsCooldown(l, smsIndex)) return false;
+      }
 
       // Agent Match
       if (agentFilter === "me") {
@@ -4464,37 +4813,82 @@ const Automation = {
       return true;
     });
 
-    this.renderAudienceTable(eligibleLeads);
+    this.filteredLeads = eligibleLeads;
+    this.currentPage = 1;
+    this.selectedRecipients.clear();
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
+
+    if (typeof this.refreshWaveUI === "function") {
+      this.refreshWaveUI();
+    }
   },
 
-  // 7. Render Recipient Table
-  renderAudienceTable(leads) {
+  // 9. Paginated Table Renderer (Only builds 50 DOM rows at a time)
+  renderAudiencePage() {
     const tbody = document.getElementById("auto-recipient-tbody");
     const selectAllCb = document.getElementById("auto-select-all");
     if (!tbody) return;
 
-    if (selectAllCb) selectAllCb.checked = false;
-    this.selectedRecipients.clear();
-    this.updateSelectionBadge();
+    const total = this.filteredLeads.length;
+    const totalPages = Math.max(1, Math.ceil(total / this.pageSize));
+    if (this.currentPage > totalPages) this.currentPage = totalPages;
+    if (this.currentPage < 1) this.currentPage = 1;
 
-    if (!leads.length) {
+    const startIdx = (this.currentPage - 1) * this.pageSize;
+    const pageLeads = this.filteredLeads.slice(
+      startIdx,
+      startIdx + this.pageSize,
+    );
+
+    // Update pagination controls and eligible summary
+    const pageIndicator = document.getElementById("auto-page-indicator");
+    const prevBtn = document.getElementById("auto-prev-page");
+    const nextBtn = document.getElementById("auto-next-page");
+    const summaryEl = document.getElementById("auto-eligible-summary");
+    const qtyInput = document.getElementById("auto-qty-input");
+
+    if (pageIndicator) {
+      pageIndicator.textContent = `Pg ${this.currentPage} / ${totalPages}`;
+    }
+    if (prevBtn) {
+      prevBtn.disabled = this.currentPage === 1;
+      prevBtn.style.opacity = this.currentPage === 1 ? "0.4" : "1";
+    }
+    if (nextBtn) {
+      nextBtn.disabled = this.currentPage === totalPages;
+      nextBtn.style.opacity = this.currentPage === totalPages ? "0.4" : "1";
+    }
+    if (summaryEl) {
+      const showStart = total === 0 ? 0 : startIdx + 1;
+      const showEnd = Math.min(startIdx + this.pageSize, total);
+      summaryEl.textContent = `Showing ${showStart.toLocaleString()}-${showEnd.toLocaleString()} of ${total.toLocaleString()} eligible`;
+    }
+    if (qtyInput) {
+      qtyInput.max = total;
+    }
+
+    if (!pageLeads.length) {
+      if (selectAllCb) selectAllCb.checked = false;
       tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No eligible recipients found matching filters.</td></tr>`;
       this.updatePreview();
       return;
     }
 
-    tbody.innerHTML = leads
+    tbody.innerHTML = pageLeads
       .map((lead) => {
+        const idStr = String(lead.id);
+        const isChecked = this.selectedRecipients.has(idStr);
         const phone = lead.phone || lead.cbr || lead.CBR || "—";
-        const statusCls = `status-${(lead.status || "")
+        const statusCls = `status-${(lead.status || "New")
           .toLowerCase()
           .replace(/\s+/g, "-")
           .replace(/[^a-z0-9-]/g, "")}`;
 
         return `
-        <tr class="lead-row" onclick="Automation.toggleRowClick('${lead.id}')" style="cursor: pointer;">
+        <tr class="lead-row" onclick="Automation.toggleRowClick('${idStr}')" style="cursor: pointer;">
           <td style="text-align: center;" onclick="event.stopPropagation()">
-            <input type="checkbox" class="lead-cb auto-recipient-cb" data-id="${lead.id}" onchange="Automation.toggleRecipient('${lead.id}', this.checked)">
+            <input type="checkbox" class="lead-cb auto-recipient-cb" data-id="${idStr}" ${isChecked ? "checked" : ""} onchange="Automation.toggleRecipient('${idStr}', this.checked)">
           </td>
           <td><strong style="color: var(--text-1);">${escHtml(lead.name || "Unknown")}</strong></td>
           <td class="td-mono">${escHtml(phone)}</td>
@@ -4503,15 +4897,96 @@ const Automation = {
       })
       .join("");
 
+    if (selectAllCb) {
+      selectAllCb.checked =
+        pageLeads.length > 0 &&
+        pageLeads.every((l) => this.selectedRecipients.has(String(l.id)));
+    }
+
     this.updatePreview();
   },
 
-  // 8. Selection Handlers
+  changePage(delta) {
+    const totalPages = Math.max(
+      1,
+      Math.ceil(this.filteredLeads.length / this.pageSize),
+    );
+    const next = this.currentPage + delta;
+    if (next >= 1 && next <= totalPages) {
+      this.currentPage = next;
+      this.renderAudiencePage();
+    }
+  },
+
+  // 10. Quantity Quick-Selector (Selects first N eligible leads across all pages)
+  selectByQuantity(silent = false) {
+    const qtyInput = document.getElementById("auto-qty-input");
+    const requested = qtyInput ? parseInt(qtyInput.value, 10) : 0;
+
+    if (!requested || requested <= 0) {
+      if (!silent && typeof UI !== "undefined" && UI.showToast) {
+        UI.showToast("Enter a valid quantity greater than 0.", "warning");
+      }
+      return 0;
+    }
+
+    const available = this.filteredLeads.length;
+    if (available === 0) {
+      if (!silent && typeof UI !== "undefined" && UI.showToast) {
+        UI.showToast("No eligible leads available to select.", "warning");
+      }
+      return 0;
+    }
+
+    let finalQty = Math.min(requested, available);
+
+    if (typeof isContractorUser === "function" && isContractorUser()) {
+      const remainingAllowed = Math.max(0, 300 - getMyContactsToday());
+      if (finalQty > remainingAllowed) {
+        finalQty = remainingAllowed;
+      }
+    }
+
+    this.selectedRecipients.clear();
+    for (let i = 0; i < finalQty; i++) {
+      this.selectedRecipients.add(String(this.filteredLeads[i].id));
+    }
+
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
+
+    if (!silent && typeof UI !== "undefined" && UI.showToast) {
+      if (requested > available) {
+        UI.showToast(
+          `Selected all ${finalQty.toLocaleString()} available leads.`,
+          "info",
+        );
+      } else {
+        UI.showToast(
+          `Selected first ${finalQty.toLocaleString()} leads for blast.`,
+          "success",
+        );
+      }
+    }
+
+    return finalQty;
+  },
+
+  clearSelection() {
+    this.selectedRecipients.clear();
+    const qtyInput = document.getElementById("auto-qty-input");
+    if (qtyInput) qtyInput.value = "";
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
+  },
+
+  // 11. Selection Handlers
   toggleRecipient(id, checked) {
+    const idStr = String(id);
     if (checked) {
-      this.selectedRecipients.add(id);
+      this.selectedRecipients.add(idStr);
     } else {
-      this.selectedRecipients.delete(id);
+      this.selectedRecipients.delete(idStr);
     }
     this.updateSelectionBadge();
     this.updatePreview();
@@ -4524,11 +4999,12 @@ const Automation = {
     this.toggleRecipient(id, cb.checked);
   },
 
+  // Header checkbox toggles ONLY the current visible page (50 leads)
   toggleSelectAll(checked) {
     const checkboxes = document.querySelectorAll(".auto-recipient-cb");
     checkboxes.forEach((cb) => {
       cb.checked = checked;
-      const id = cb.getAttribute("data-id");
+      const id = String(cb.getAttribute("data-id"));
       if (checked) {
         this.selectedRecipients.add(id);
       } else {
@@ -4542,19 +5018,17 @@ const Automation = {
   updateSelectionBadge() {
     const countEl = document.getElementById("auto-selected-count");
     if (countEl) {
-      const size = this.selectedRecipients.size;
-      countEl.textContent = `${size} Selected`;
+      countEl.textContent = `${this.selectedRecipients.size.toLocaleString()} Selected`;
     }
   },
 
-  // 9. Live Personalization Preview & Character Counter
+  // 12. Live Personalization Preview & Character Counter
   updatePreview() {
     const textarea = document.getElementById("auto-template-body");
     const previewEl = document.getElementById("auto-message-preview");
     const charCountEl = document.getElementById("auto-char-count");
     if (!textarea || !previewEl) return;
 
-    // 🚀 THE FIX: Force the HTML to respect \n line breaks
     previewEl.style.whiteSpace = "pre-wrap";
 
     const rawText = textarea.value;
@@ -4566,15 +5040,16 @@ const Automation = {
     }
 
     const firstId = Array.from(this.selectedRecipients)[0];
-    const sampleLead = (State.leads || []).find((l) => l.id === firstId) || {
-      name: "Michael McAlpine",
-      firstName: "Michael",
-      lastName: "McAlpine",
-      btn: "727-555-0199",
-      BTN: "727-555-0199",
-    };
+    const sampleLead = (firstId &&
+      (State.leads || []).find((l) => String(l.id) === String(firstId))) ||
+      this.filteredLeads[0] || {
+        name: "Michael McAlpine",
+        firstName: "Michael",
+        lastName: "McAlpine",
+        btn: "727-555-0199",
+        BTN: "727-555-0199",
+      };
 
-    // 🚀 FIRST NAME ONLY: Trims whitespace and extracts the first token
     const agentFirstName =
       State.currentUser && State.currentUser.name
         ? State.currentUser.name.trim().split(/\s+/)[0]
@@ -4597,7 +5072,7 @@ const Automation = {
       personalized || "Type a template to generate preview...";
   },
 
-  // 10. Mass Blast Launcher (Final Clean Version)
+  // 13. Mass Blast Launcher (Multi-Wave Progression)
   async launchMassBlast() {
     if (this.isBlastRunning) {
       UI.showToast(
@@ -4607,10 +5082,24 @@ const Automation = {
       return;
     }
 
+    // Convenience: if user typed a quantity and clicked Launch directly, auto-select it
+    if (this.selectedRecipients.size === 0) {
+      const qtyVal = parseInt(
+        (document.getElementById("auto-qty-input") || {}).value,
+        10,
+      );
+      if (qtyVal > 0) {
+        this.selectByQuantity(true);
+      }
+    }
+
     const selectedIds = Array.from(this.selectedRecipients);
     if (!selectedIds.length) {
-      UI.showToast("Please check at least one recipient first.", "warning");
-      return alert("Please check at least one recipient first.");
+      UI.showToast(
+        "Enter a quantity or check at least one recipient first.",
+        "warning",
+      );
+      return alert("Enter a quantity or check at least one recipient first.");
     }
 
     if (isContractorUser()) {
@@ -4634,7 +5123,7 @@ const Automation = {
           "warning",
         );
         return alert(
-          `You are trying to blast ${selectedIds.length} leads, but you only have ${remainingAllowed} texts left. Please uncheck some leads.`,
+          `You are trying to blast ${selectedIds.length} leads, but you only have ${remainingAllowed} texts left. Please lower your quantity.`,
         );
       }
     }
@@ -4646,13 +5135,27 @@ const Automation = {
       return alert("Template copy cannot be empty.");
     }
 
-    // 🚀 UNIVERSAL HANDOFF ENFORCER: Every blast forces "SMS Contacted"
-    const targetStatus = "SMS Contacted";
-    const statusNotice = `\n\nTheir status will automatically be updated to: "${targetStatus}".`;
+    // Index leads by ID once for fast lookup during blast
+    const leadMap = new Map();
+    for (const l of State.leads || []) {
+      leadMap.set(String(l.id), l);
+    }
+
+    const transitionCounts = {};
+    selectedIds.forEach((id) => {
+      const lead = leadMap.get(String(id));
+      if (!lead || lead.status === "SMS Contacted 3") return;
+      const nextSt = this.getNextBlastStatus(lead.status);
+      transitionCounts[nextSt] = (transitionCounts[nextSt] || 0) + 1;
+    });
+
+    const transitionSummary = Object.entries(transitionCounts)
+      .map(([st, cnt]) => `• ${cnt} -> "${st}"`)
+      .join("\n");
 
     if (
       !confirm(
-        `Launch SMS campaign to ${selectedIds.length} recipient(s)?\n\nMessages will send sequentially at 1.5-second intervals to adhere to carrier pacing.${statusNotice}`,
+        `Launch SMS campaign to ${selectedIds.length.toLocaleString()} recipient(s)?\n\nMessages will send sequentially at 1.5-second intervals to adhere to carrier pacing.\n\nStatus updates:\n${transitionSummary}`,
       )
     ) {
       return;
@@ -4662,17 +5165,27 @@ const Automation = {
     let sentCount = 0;
     let failCount = 0;
     const total = selectedIds.length;
+    const smsIndex = this.getSmsIndex();
 
     UI.showToast(
-      `Campaign initiated for ${total} leads. You can safely navigate away.`,
+      `Campaign initiated for ${total.toLocaleString()} leads. You can safely navigate away.`,
       "info",
     );
 
     for (let i = 0; i < total; i++) {
-      const id = selectedIds[i];
-      const lead = State.leads.find((l) => l.id == id); // Loose equality (==) for string/number safety
+      const lead = leadMap.get(String(selectedIds[i]));
 
-      if (!lead || lead.SMSOptOut === true || lead.smsOptOut === true) {
+      if (
+        !lead ||
+        lead.SMSOptOut === true ||
+        lead.smsOptOut === true ||
+        lead.verifiedYes === true ||
+        lead.SMSUnread === true ||
+        lead.smsUnread === true ||
+        lead.status === "SMS Contacted 3" ||
+        ((lead.status || "New") !== "New" &&
+          this.hasLeadReplied(lead, smsIndex))
+      ) {
         failCount++;
         continue;
       }
@@ -4706,6 +5219,7 @@ const Automation = {
 
       const activeLaunchBtn = document.getElementById("btn-launch-campaign");
       if (activeLaunchBtn) {
+        activeLaunchBtn.disabled = true;
         activeLaunchBtn.innerHTML = `<span>SENDING (${i + 1}/${total})...</span>`;
       } else if ((i + 1) % 10 === 0) {
         UI.showToast(
@@ -4716,22 +5230,32 @@ const Automation = {
 
       try {
         const cbrToSend = cleanPhone.slice(-10);
+        const nextStatus = this.getNextBlastStatus(lead.status);
+        const nowIso = new Date().toISOString();
 
-        // 🚀 THE FIX: Correctly calls the exposed API from graph.js
         await Graph.sendTextMessage(cbrToSend, personalizedBody);
 
-        // Push status update to SharePoint
-        await Graph.updateLead(lead.id, { Status: targetStatus });
-        lead.status = targetStatus;
+        await Graph.updateLead(lead.id, {
+          Status: nextStatus,
+          SMSLastContacted: nowIso,
+        });
+
+        lead.status = nextStatus;
+        lead.SMSLastContacted = nowIso;
+
+        if (typeof LocalDB !== "undefined" && LocalDB.saveItems) {
+          await LocalDB.saveItems("leads", [lead]);
+        }
+
         sentCount++;
 
         if (Graph.logActivity) {
           await Graph.logActivity({
             LeadID: lead.id,
             Title: lead.name || "Unknown",
-            ActionType: `Status: ${targetStatus}`,
+            ActionType: `Status: ${nextStatus}`,
             AgentEmail: State.currentUser?.email || "",
-            Notes: `Campaign SMS sent: "${personalizedBody.slice(0, 50)}..." & Status updated to ${targetStatus}`,
+            Notes: `Campaign SMS sent: "${personalizedBody.slice(0, 50)}..." & Status updated to ${nextStatus}`,
           });
         }
       } catch (err) {
@@ -4746,12 +5270,16 @@ const Automation = {
 
     this.isBlastRunning = false;
     this.selectedRecipients.clear();
+    this._smsIndexCache = null;
 
     const finalLaunchBtn = document.getElementById("btn-launch-campaign");
     if (finalLaunchBtn) {
       finalLaunchBtn.disabled = false;
       finalLaunchBtn.innerHTML = "LAUNCH CAMPAIGN BLAST";
     }
+
+    const qtyInput = document.getElementById("auto-qty-input");
+    if (qtyInput) qtyInput.value = "";
 
     if (document.getElementById("auto-recipient-tbody")) {
       this.filterAudience();
@@ -4771,7 +5299,6 @@ const Automation = {
   },
 
   resetCurrentTemplate() {
-    // 🚀 SECURITY WALL
     if (typeof isContractorUser === "function" && isContractorUser()) return;
 
     const key = this.currentTemplateKey;
@@ -4792,12 +5319,10 @@ const Automation = {
       return;
     }
 
-    // Overwrite local storage with the default from Config
     const templates = this.getTemplates();
     templates[key] = Config.smsTemplates[key];
     localStorage.setItem("RaimakSMSTemplates", JSON.stringify(templates));
 
-    // Update the textarea visually
     const textarea = document.getElementById("auto-template-body");
     if (textarea) textarea.value = Config.smsTemplates[key];
 
