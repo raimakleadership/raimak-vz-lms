@@ -1603,6 +1603,24 @@ const Graph = (() => {
   }
 
   function isInCoolOff(lead) {
+    // TEMPORARY BLACKOUT: Hold all NC & SC leads from 12/4/26 11:00 PM EST to 12/7/26 8:00 AM EST
+    const leadState = String((lead && lead.state) || "")
+      .toUpperCase()
+      .trim();
+    if (
+      leadState === "NC" ||
+      leadState === "SC" ||
+      leadState === "NORTH CAROLINA" ||
+      leadState === "SOUTH CAROLINA"
+    ) {
+      const nowMs = Date.now();
+      const blackoutStart = Date.parse("2026-12-04T23:00:00-05:00");
+      const blackoutEnd = Date.parse("2026-12-07T08:00:00-05:00");
+      if (nowMs >= blackoutStart && nowMs < blackoutEnd) {
+        return true;
+      }
+    }
+
     if (lead.status === "New") return false;
 
     // 🚀 GLOBAL OVERRIDE: If they texted us, they are instantly out of cool-off everywhere
